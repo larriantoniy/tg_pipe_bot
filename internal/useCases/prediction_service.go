@@ -171,41 +171,73 @@ func splitTeams(teams string) (string, string) {
 }
 
 func teamNamesMatch(expected, actual string) bool {
+	expected = normalizeName(expected)
+	actual = normalizeName(actual)
+
 	if expected == "" || actual == "" {
 		return false
 	}
 
-	if strings.Contains(actual, expected) || strings.Contains(expected, actual) {
+	if expected == actual ||
+		strings.Contains(expected, actual) ||
+		strings.Contains(actual, expected) {
 		return true
 	}
 
-	expParts := strings.Fields(expected)
-	actParts := strings.Fields(actual)
+	expParts := meaningfulWords(expected)
+	actParts := meaningfulWords(actual)
+
 	if len(expParts) == 0 || len(actParts) == 0 {
 		return false
 	}
 
-	// Typical case for tennis names: allow small typos in the first and last words, keep middle parts strict.
-	if len(expParts) == len(actParts) && len(expParts) > 1 {
-		for i := 0; i < len(expParts); i++ {
-			allowDiff := i == 0 || i == len(expParts)-1
-			if allowDiff {
-				if !withinCharDiff(expParts[i], actParts[i], 2) {
-					return false
-				}
-				continue
-			}
+	matched := 0
 
-			if expParts[i] != actParts[i] {
-				return false
+	for _, exp := range expParts {
+		for _, act := range actParts {
+			if exp == act || withinCharDiff(exp, act, 1) {
+				matched++
+				break
 			}
 		}
-
-		return true
 	}
 
-	// Fallback for single-token names or irregular formatting.
-	return withinCharDiff(expected, actual, 2)
+	total := len(expParts)
+	if len(actParts) < total {
+		total = len(actParts)
+	}
+
+	if total <= 2 {
+		return matched == total
+	}
+
+	return matched >= total-1
+}
+
+func meaningfulWords(name string) []string {
+	stopWords := map[string]bool{
+		"de":  true,
+		"del": true,
+		"the": true,
+		"fc":  true,
+		"cf":  true,
+		"sc":  true,
+		"fk":  true,
+		"ac":  true,
+		"де":  true,
+		"фк":  true,
+		"ск":  true,
+	}
+
+	var result []string
+
+	for _, word := range strings.Fields(name) {
+		if !stopWords[word] {
+			result = append(result, word)
+		}
+	}
+
+	return result
 }
 
 func withinCharDiff(a, b string, limit int) bool {
