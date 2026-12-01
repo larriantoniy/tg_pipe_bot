@@ -1,5 +1,14 @@
-
 services:
+  xray:
+    image: ghcr.io/xtls/xray-core:latest
+    container_name: mybot-xray
+    restart: unless-stopped
+    volumes:
+      - ./xray/config.json:/etc/xray/config.json:ro
+    command: run -c /etc/xray/config.json
+    networks:
+      - bot-network
+
   bot:
     image: ${DOCKER_USERNAME}/tg_pipe_bot:main
     container_name: tg-pipe-bot
@@ -8,14 +17,19 @@ services:
       - "7230:7230"
     env_file:
       - .env
-      #  переменные окружения при необходимости (см. ниже)
-    # Для первой авторизации Telegram юзер-бота:
-    stdin_open: true   # открыть STDIN
-    tty: true          # выделить TTY для взаимодействия
+    stdin_open: true
+    tty: true
     volumes:
       - tdlib_db_data:/tdlib-db
       - tdlib_files_data:/tdlib-files
+    depends_on:
+      - xray
+    networks:
+      - bot-network
 
 volumes:
   tdlib_db_data:
   tdlib_files_data:
+
+networks:
+  bot-network:

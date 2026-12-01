@@ -30,13 +30,13 @@ func Load() (*Config, error) {
 	apiHash := os.Getenv("TELEGRAM_API_HASH")
 	basePredictCh := os.Getenv("BASE_PREDICT_CH")
 	basePredictUrl := os.Getenv("BASE_PREDICTION_URL")
-	proxyUrl := os.Getenv("PROXY_URL")
-	proxyPassword := os.Getenv("PROXY_PASSWORD")
-	proxyUser := os.Getenv("PROXY_USER")
-	proxyPort := os.Getenv("PROXY_PORT")
+	proxyUrl := "xray"
+	proxyPort := "10808"
+	proxyUser := ""
+	proxyPassword := ""
 
-	if apiIDStr == "" || apiHash == "" || proxyUrl == "" || proxyPort == "" || proxyUser == "" || proxyPassword == "" {
-		return nil, fmt.Errorf("TELEGRAM_API_ID, TELEGRAM_API_HASH , PROXY_URL , PROXY_PORT , PROXY_USER ,PROXY_PASSWORD должны быть заданы")
+	if apiIDStr == "" || apiHash == "" {
+    		return nil, fmt.Errorf("TELEGRAM_API_ID и TELEGRAM_API_HASH должны быть заданы")
 	}
 
 	apiID, err := strconv.Atoi(apiIDStr)
