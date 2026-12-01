@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/PuerkitoBio/goquery"
 	"github.com/larriantoniy/tg_pipe_bot/internal/domain"
 )
 
@@ -18,7 +17,6 @@ type PredictionService struct {
 	logger       *slog.Logger
 	coefRe       *regexp.Regexp
 	capperLineRe *regexp.Regexp
-	teamsLineRe  *regexp.Regexp
 	startLineRe  *regexp.Regexp
 }
 
@@ -27,7 +25,6 @@ func NewPredictionService(logger *slog.Logger) *PredictionService {
 		logger:       logger,
 		coefRe:       regexp.MustCompile(`~?\s*\d+(?:[.,]\d+)?`),
 		capperLineRe: regexp.MustCompile(`^Каппер\s*-\s*([^\s,]+)(?:\s+добавил)?[,;]?\s*$`),
-		teamsLineRe:  regexp.MustCompile(`^\s*.+\s-\s.+,\s*$`),
 		startLineRe:  regexp.MustCompile(`(?i)^Начало\s+матча\s+(.+)$`),
 	}
 }
@@ -70,6 +67,10 @@ func (p *PredictionService) FormatBetMessage(
 }
 
 func (p *PredictionService) GetOutcomeOnly(capper, teams, baseURL string) (string, error) {
+	return p.getOutcome(capper, teams, baseURL, "", "", "")
+}
+
+func (p *PredictionService) getOutcome(capper, teams, baseURL, sport, league, start string) (string, error) {
 	url := fmt.Sprintf("%s%s/bets?_pjax=%%23profile", strings.TrimRight(baseURL, "/")+"/", capper)
 
 	client := http.Client{Timeout: 10 * time.Second}
@@ -83,194 +84,12 @@ func (p *PredictionService) GetOutcomeOnly(capper, teams, baseURL string) (strin
 		return "", fmt.Errorf("статус %d при загрузке %s", resp.StatusCode, url)
 	}
 
-	doc, err := goquery.NewDocumentFromReader(resp.Body)
+	cards, err := parseForecasts(resp.Body)
 	if err != nil {
-		return "", fmt.Errorf("ошибка парсинга HTML: %w", err)
+		return "", err
 	}
-
-	// Подготовим искомые команды
-	a, b := splitTeams(teams)
-	if a == "" || b == "" {
-		return "", fmt.Errorf("не удалось разделить команды: %q", teams)
-	}
-	na, nb := normalizeName(a), normalizeName(b)
-
-	var (
-		outcome string
-		found   bool
-	)
-
-	doc.Find(".UserBet").EachWithBreak(func(i int, bet *goquery.Selection) bool {
-		// Собираем названия команд из .sides span
-		var left, right []string
-		bet.Find(".sides span").Each(func(i int, s *goquery.Selection) {
-			txt := strings.TrimSpace(s.Text())
-			if txt != "" {
-				if len(left) == 0 {
-					left = append(left, txt)
-				} else {
-					right = append(right, txt)
-				}
-			}
-		})
-		team1 := strings.Join(left, " ")
-		team2 := strings.Join(right, " ")
-
-		// Нормализуем
-		nsides1 := normalizeName(team1)
-		nsides2 := normalizeName(team2)
-
-		// Совпадение: обе искомые команды присутствуют (порядок неважен)
-		match := (teamNamesMatch(na, nsides1) && teamNamesMatch(nb, nsides2)) ||
-			(teamNamesMatch(nb, nsides1) && teamNamesMatch(na, nsides2))
-		if !match {
-			return true // continue
-		}
-
-		// 1) приоритет — mobile-ячейка исхода
-		rawOutcome := bet.Find(".exspres .col-6.d-block.d-md-none.order-1").First().Text()
-		outcome = strings.TrimSpace(strings.Join(strings.Fields(rawOutcome), " "))
-		found = true
-		return false // stop
-	})
-
-	if !found {
-		return "", fmt.Errorf("ставка для матча %q не найдена", teams)
-	}
-	if outcome == "" {
-		return "", fmt.Errorf("исход не найден для матча %q", teams)
-	}
-	return outcome, nil
-}
-
-// --- helpers ---
-
-func normalizeName(s string) string {
-	s = strings.TrimSpace(s)
-	s = strings.TrimRight(s, ",")
-	s = strings.ReplaceAll(s, "\u00A0", " ")
-	s = strings.ReplaceAll(s, "—", "-")
-	s = strings.ReplaceAll(s, "–", "-")
-	s = strings.ReplaceAll(s, "−", "-")
-	s = strings.ReplaceAll(s, " - ", "-")
-	s = strings.Join(strings.Fields(s), " ")
-	return strings.ToLower(s)
-}
-
-func splitTeams(teams string) (string, string) {
-	t := strings.ReplaceAll(teams, "—", "-")
-	t = strings.ReplaceAll(t, "–", "-")
-	t = strings.ReplaceAll(t, "−", "-")
-	parts := strings.Split(t, "-")
-	if len(parts) >= 2 {
-		a := strings.TrimSpace(parts[0])
-		b := strings.TrimSpace(strings.Join(parts[1:], "-"))
-		return a, b
-	}
-	return strings.TrimSpace(teams), ""
-}
-
-func teamNamesMatch(expected, actual string) bool {
-	expected = normalizeName(expected)
-	actual = normalizeName(actual)
-
-	if expected == "" || actual == "" {
-		return false
-	}
-
-	if expected == actual ||
-		strings.Contains(expected, actual) ||
-		strings.Contains(actual, expected) {
-		return true
-	}
-
-	expParts := meaningfulWords(expected)
-	actParts := meaningfulWords(actual)
-
-	if len(expParts) == 0 || len(actParts) == 0 {
-		return false
-	}
-
-	matched := 0
-
-	for _, exp := range expParts {
-		for _, act := range actParts {
-			if exp == act || withinCharDiff(exp, act, 1) {
-				matched++
-				break
-			}
-		}
-	}
-
-	total := len(expParts)
-	if len(actParts) < total {
-		total = len(actParts)
-	}
-
-	if total <= 2 {
-		return matched == total
-	}
-
-	return matched >= total-1
-}
-
-func meaningfulWords(name string) []string {
-	stopWords := map[string]bool{
-		"de":  true,
-		"del": true,
-		"the": true,
-		"fc":  true,
-		"cf":  true,
-		"sc":  true,
-		"fk":  true,
-		"ac":  true,
-		"де":  true,
-		"фк":  true,
-		"ск":  true,
-	}
-
-	var result []string
-
-	for _, word := range strings.Fields(name) {
-		if !stopWords[word] {
-			result = append(result, word)
-		}
-	}
-
-	return result
-}
-
-func withinCharDiff(a, b string, limit int) bool {
-	ra := []rune(a)
-	rb := []rune(b)
-
-	lenDiff := len(ra) - len(rb)
-	if lenDiff < 0 {
-		lenDiff = -lenDiff
-	}
-	if lenDiff > limit {
-		return false
-	}
-
-	var mismatches int
-	maxLen := len(ra)
-	if len(rb) > maxLen {
-		maxLen = len(rb)
-	}
-
-	for i := 0; i < maxLen; i++ {
-		switch {
-		case i >= len(ra), i >= len(rb):
-			mismatches++
-		case ra[i] != rb[i]:
-			mismatches++
-		}
-		if mismatches > limit {
-			return false
-		}
-	}
-
-	return true
+	query := forecast{teams: splitTeams(teams), sport: sport, league: league, start: start}
+	return selectForecast(query, cards, p.logger)
 }
 
 // ExtractCapperAndMatch парсит ТОЛЬКО сообщения строго заданного формата.
@@ -330,7 +149,7 @@ func (p *PredictionService) ExtractCapperAndMatch(message string) (
 	league = lines[3]
 
 	// 5) команды
-	if !p.teamsLineRe.MatchString(lines[4]) {
+	if !strings.HasSuffix(lines[4], ",") || splitTeams(strings.TrimSuffix(lines[4], ",")) == [2]string{} {
 		return "", "", "", "", "", "", fmt.Errorf("некорректная строка команд: %s", lines[4])
 	}
 	teams = strings.TrimRight(lines[4], ", ")
@@ -364,7 +183,7 @@ func (p *PredictionService) GetFormatedPrediction(msg domain.Message, baseURL st
 	p.logger.Warn("GetFormatedPrediction AFTER ExtractCapperAndMatch", "capper", capper, " sport", sport, "league", league, "teams", teams, "date", date, "coef", coef)
 
 	// 2) Парсим сайт каппера и находим исход и кф
-	outcome, err := p.GetOutcomeOnly(capper, teams, strings.TrimRight(baseURL, "/")+"/")
+	outcome, err := p.getOutcome(capper, teams, baseURL, sport, league, date)
 	if err != nil {
 		p.logger.Error("fetch forecast failed", "capper", capper, "teams", teams, "date", date, "err", err)
 		return "", "", err
