@@ -47,7 +47,9 @@ func parseForecasts(body io.Reader) ([]forecast, error) {
 	}
 	var cards []forecast
 	doc.Find(".UserBet").Each(func(_ int, card *goquery.Selection) {
-		sides := card.Find(".sides span")
+		sides := card.Find(".sides span").FilterFunction(func(_ int, side *goquery.Selection) bool {
+			return cleanText(side.Text()) != ""
+		})
 		if sides.Length() != 2 {
 			return
 		}
@@ -86,11 +88,17 @@ func nameTokens(name string) []string {
 // Scores order the evidence. They are not probabilities.
 func nameScore(expected, actual string) int {
 	left, right := nameTokens(expected), nameTokens(actual)
-	if len(left) == 0 || len(right) == 0 || len(left) != len(right) {
+	if len(left) == 0 || len(right) == 0 {
 		return 0
 	}
 	if strings.Join(left, " ") == strings.Join(right, " ") {
 		return 100
+	}
+	if strings.Join(withoutClubPrefix(left), " ") == strings.Join(withoutClubPrefix(right), " ") {
+		return 95
+	}
+	if len(left) != len(right) {
+		return 0
 	}
 	used := make([]bool, len(right))
 	missing := make([]string, 0, len(left))
@@ -130,6 +138,13 @@ func nameScore(expected, actual string) int {
 		used[match] = true
 	}
 	return 75
+}
+
+func withoutClubPrefix(tokens []string) []string {
+	if len(tokens) > 1 && (tokens[0] == "фк" || tokens[0] == "fc") {
+		return tokens[1:]
+	}
+	return tokens
 }
 
 func nearToken(a, b string) bool {
@@ -183,6 +198,7 @@ func selectForecast(query forecast, cards []forecast, logger *slog.Logger) (stri
 		return "", fmt.Errorf("не удалось разделить команды")
 	}
 	best, runnerUp := 0, 0
+	var bestConfirmed bool
 	var selected forecast
 	var swapped bool
 	start := startKey(query.start)
@@ -207,6 +223,16 @@ func selectForecast(query forecast, cards []forecast, logger *slog.Logger) (stri
 				"sport_match", sport, "league_match", league, "start_match", date, "swapped", first == 1, "reason", reason)
 			if reason != "candidate" {
 				continue
+			}
+			// Compare name scores only among candidates in the strongest
+			// metadata tier. An unknown start cannot outweigh a confirmed event.
+			confirmed := sport == 1 && league == 1 && date == 1
+			if bestConfirmed && !confirmed {
+				continue
+			}
+			if confirmed && !bestConfirmed {
+				best, runnerUp = 0, 0
+				bestConfirmed = true
 			}
 			if score > best {
 				runnerUp, best, selected, swapped = best, score, card, first == 1
