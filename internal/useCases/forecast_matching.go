@@ -147,6 +147,31 @@ func withoutClubPrefix(tokens []string) []string {
 	return tokens
 }
 
+// Partial names are accepted only with an exact opponent and confirmed metadata.
+func sharedTeamWord(a, b string) bool {
+	left, right := nameTokens(a), nameTokens(b)
+	if squadMarker.MatchString(strings.Join(left, " ")) || squadMarker.MatchString(strings.Join(right, " ")) {
+		return false
+	}
+	for _, word := range left {
+		if len([]rune(word)) < 4 || strings.ContainsFunc(word, unicode.IsNumber) {
+			continue
+		}
+		switch word {
+		case "club", "team", "клуб", "спорт", "city", "united", "спортинг", "спортивный":
+			continue
+		}
+		for _, other := range right {
+			if word == other {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+var squadMarker = regexp.MustCompile(`(^| )(?:[0-9]+|(?:u|ю)[0-9]+|b|б|ii|iii|women|woman|ladies|female|w|ж|жен[а-я]*|дубл[а-я]*|рез|резерв[а-я]*|res|reserves?|youth|academy|мол[а-я]*|юнош[а-я]*)( |$)`)
+
 func nearToken(a, b string) bool {
 	if strings.ContainsFunc(a, unicode.IsNumber) || strings.ContainsFunc(b, unicode.IsNumber) {
 		return false
@@ -210,23 +235,28 @@ func selectForecast(query forecast, cards []forecast, logger *slog.Logger) (stri
 		for first := range card.teams {
 			a, b := nameScore(query.teams[0], card.teams[first]), nameScore(query.teams[1], card.teams[1-first])
 			score := min(a, b)
+			confirmed := sport == 1 && league == 1 && date == 1
+			partial := score == 0 && confirmed && (a == 100 && sharedTeamWord(query.teams[1], card.teams[1-first]) ||
+				b == 100 && sharedTeamWord(query.teams[0], card.teams[first]))
+			if partial {
+				score = 50
+			}
 			reason := "candidate"
 			switch {
 			case score == 0:
 				reason = "team_mismatch"
 			case sport < 0 || league < 0 || date < 0:
 				reason = "metadata_conflict"
-			case score < 95 && (sport != 1 || league != 1 || date != 1 || max(a, b) < 95):
+			case score < 95 && (!confirmed || max(a, b) < 95):
 				reason = "insufficient_evidence"
 			}
 			logger.Debug("проверка карточки", "id", card.id, "teams", card.teams, "home_score", a, "away_score", b, "confidence", score,
-				"sport_match", sport, "league_match", league, "start_match", date, "swapped", first == 1, "reason", reason)
+				"sport_match", sport, "league_match", league, "start_match", date, "swapped", first == 1, "shared_word_fallback", partial, "reason", reason)
 			if reason != "candidate" {
 				continue
 			}
 			// Compare name scores only among candidates in the strongest
 			// metadata tier. An unknown start cannot outweigh a confirmed event.
-			confirmed := sport == 1 && league == 1 && date == 1
 			if bestConfirmed && !confirmed {
 				continue
 			}
